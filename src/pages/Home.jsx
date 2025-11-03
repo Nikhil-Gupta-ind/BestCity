@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { FiArrowRight, FiUser, FiClock } from 'react-icons/fi';
@@ -6,8 +6,134 @@ import { FaWallet, FaStore, FaMoneyBillWave, FaExchangeAlt, FaChartLine, FaLock,
 import { SiEthereum } from 'react-icons/si';
 import { FiChevronDown, FiChevronUp } from 'react-icons/fi';
 
+import {
+  useAccount,
+  useConnect,
+  useDisconnect,
+  useSwitchChain,
+  useChainId,
+} from 'wagmi'
+import { getAccount, getChainId, watchAccount, watchChainId } from '@wagmi/core'
+import { injected } from "wagmi/connectors";
+import { config } from '../walletConfig'
+import { toast, Toaster } from 'react-hot-toast';
+
 function Home() {
+
+  const { address, isConnected } = useAccount();
+  const { connect } = useConnect({ connector: injected() });
+  const { disconnect } = useDisconnect();
+  const chainId = useChainId();
+  const { switchChain } = useSwitchChain();
+
+  const [walletInfo, setWalletInfo] = useState({ address: null, chainId: null });
+  const [metamaskDetected, setMetamaskDetected] = useState(false);
+
+  const [showModal, setShowModal] = useState(false);
+
   const [openSections, setOpenSections] = useState({});
+
+  // Detect MetaMask use after installing
+  useEffect(() => {
+    if (typeof window.ethereum !== 'undefined') {
+      setMetamaskDetected(true);
+    }
+  }, []);
+
+  // Update UI when connected or changed
+  useEffect(() => {
+    if (isConnected) {
+      setWalletInfo({
+        address,
+        chainId,
+      });
+    } else {
+      setWalletInfo({
+        address: null,
+        chainId: null,
+      });
+    }
+  }, [address, chainId, isConnected]);
+
+  const prevAddressRef = useRef(null);
+  const wasConnectedRef = useRef(false);
+
+  // Watch for live account or network changes
+  useEffect(() => {
+    // Get initial account and chain state to avoid showing connect toast on refresh
+    const init = async () => {
+      const account = getAccount(config);
+      const chainId = getChainId(config);
+
+      if (account?.address) {
+        setWalletInfo({ address: account.address, chainId });
+        prevAddressRef.current = account.address;
+        wasConnectedRef.current = true; // prevent "Wallet connected" toast on refresh
+      }
+    };
+    init();
+
+    const unwatchAccount = watchAccount(config, {
+      onChange(account) {
+        if (account?.address) {
+          setWalletInfo(prev => ({ ...prev, address: account.address }));
+
+          // Case 1: First connection
+          if (!wasConnectedRef.current) {
+            toast.success(`Wallet connected: ${formatAddress(account.address)}`);
+            wasConnectedRef.current = true;
+          } 
+          // Case 2: Switched account (already connected before)
+          else if (prevAddressRef.current !== account.address) {
+            // toast(`Account switched to ${formatAddress(account.address)}`);
+            toast.custom((t) => (
+              <div className="bg-primary-700 text-white px-4 py-2 rounded-lg shadow">
+                Account switched to {formatAddress(account.address)}
+              </div>
+            ));
+          }
+          prevAddressRef.current = account.address;
+        } else {
+          // Only show disconnect toast if previously connected
+          if (wasConnectedRef.current) {
+            toast(`Wallet disconnected`);
+            wasConnectedRef.current = false;
+            setWalletInfo({ address: null, chainId: null });
+          }
+        }
+      },
+    });
+
+    const unwatchChain = watchChainId(config, {
+      onChange(chainId) {
+        if (wasConnectedRef.current && chainId) {
+          setWalletInfo(prev => ({ ...prev, chainId }));
+          const networkName = getNetworkName(chainId);
+          toast(`Network changed to ${networkName}`);
+        }
+      },
+    });
+
+    return () => {
+      unwatchAccount();
+      unwatchChain();
+    };
+  }, []);
+
+  // Helper to shorten wallet address
+  const formatAddress = (addr) => addr ? `${addr.slice(0, 6)}...${addr.slice(-4)}` : '';
+
+  // Helper: resolve chain name
+  const getNetworkName = (id) => {
+    switch (id) {
+      case 1: return "Ethereum Mainnet";
+      case 137: return "Polygon";
+      case 56: return "BNB Smart Chain";
+      case 8453: return "Base Mainnet";
+      case 11155111: return "Sepolia"
+      default: return `Chain ID ${id}`;
+    }
+  };
 
   const featuredProperties = [
     {
@@ -403,25 +529,118 @@ function Home() {
       
       {/* CTA Section */}
       <section className="container">
-        <div className="bg-primary-600 rounded-2xl p-8 md:p-12 text-white text-center">
+        <div className="bg-primary-600 rounded-2xl p-8 md:p-12 text-white text-center shadow-lg">
           <h2 className="text-3xl font-bold mb-4">Ready to Start Investing?</h2>
           <p className="text-lg mb-8 max-w-2xl mx-auto">
             Join thousands of investors already earning passive income through tokenized real estate.
           </p>
-          <div className="flex flex-col sm:flex-row gap-4 justify-center">
+          <div className="flex flex-col sm:flex-row gap-4 justify-center items-center">
             <Link
               to="/properties"
-              className="btn bg-white text-primary-600 hover:bg-primary-50"
+              className="btn bg-white text-primary-600 hover:bg-primary-50 flex items-center"
             >
+              <FaStore className="mr-2" />
               Browse Properties
             </Link>
-            <button
-              className="btn bg-primary-700 hover:bg-primary-800"
-            >
-              <FaWallet className="mr-2" />
-              Connect Wallet
-            </button>
+
+            <div className="p-6 text-center">
+              <Toaster position="top-center" />
+              {!isConnected ? (
+                <>
+                <button
+                  onClick={() => {
+                    if (typeof window.ethereum !== 'undefined') {
+                      connect({ connector: injected() });
+                    } else {
+                      setShowModal(true);
+                    }
+                  }}
+                  className="btn bg-primary-700 hover:bg-primary-800 flex items-center justify-center mx-auto"
+                >
+                  <FaWallet className="mr-2" />
+                  Connect Wallet
+                </button>
+
+                {/* Install Metamask prompt */}
+                {showModal && (
+                  <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
+                    <div className="bg-white rounded-2xl shadow-lg p-6 w-80 text-center">
+                      <h2 className="text-lg font-semibold text-gray-800 mb-4">
+                        MetaMask not detected
+                      </h2>
+                      <p className="text-gray-600 mb-6">
+                        Would you like to install MetaMask now?
+                      </p>
+                      <div className="flex justify-center gap-4">
+                        <button
+                          onClick={() => {
+                            toast.error('MetaMask installation required to connect wallet.');
+                            setShowModal(false)
+                          }}
+                          className="bg-gray-200 hover:bg-gray-300 text-gray-800 px-4 py-2 rounded-lg"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          onClick={() => {
+                            // Detect platform
+                            const isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
+                            let installUrl = 'https://metamask.io/download.html';
+
+                            if (isMobile) {
+                              // If Android → Play Store
+                              if (/Android/i.test(navigator.userAgent)) {
+                                installUrl = 'https://play.google.com/store/apps/details?id=io.metamask';
+                              }
+                              // If iOS → App Store
+                              else if (/iPhone|iPad|iPod/i.test(navigator.userAgent)) {
+                                installUrl = 'https://apps.apple.com/app/metamask/id1438144202';
+                              }
+                            }
+
+                            // Open correct link
+                            window.open(installUrl, '_blank');
+                            setShowModal(false);
+                          }}
+                          className="bg-primary-600 hover:bg-primary-700 text-white px-4 py-2 rounded-lg"
+                        >
+                          Install MetaMask
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                </>
+              ) : (
+                <button
+                    onClick={() => {
+                      disconnect();
+                    }}
+                    className="btn bg-red-600 hover:bg-red-700 flex items-center justify-center mx-auto"
+                  >
+                    <FaWallet className="mr-2" />
+                    Disconnect
+                  </button>
+              )}
+            </div>
           </div>
+
+          {/* Display wallet info below CTA */}
+          {isConnected && (
+            <div className="w-fit mx-auto justify-center mt-8 bg-primary-700 bg-opacity-50 p-4 rounded-xl flex flex-col sm:flex-row gap-2 text-white text-sm sm:text-base">
+              <span className="flex items-center gap-1">
+                  {/* <FaWallet /> */}
+                  Address: {walletInfo.address}
+                  {/* {formatAddress(walletInfo.address)} */}
+                </span>
+                <span className="hidden sm:inline-block">|</span>
+                <span className="flex items-center gap-1">
+                  <SiEthereum />
+                  {/* {walletInfo.chainId} */}
+                  {getNetworkName(walletInfo.chainId)}
+                </span>
+            </div>
+          )}
         </div>
       </section>
       
